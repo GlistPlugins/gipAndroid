@@ -18,6 +18,9 @@
 #ifdef ANDROID
 
 ANativeWindow* gAndroidWindow::nativewindow = nullptr;
+std::mutex gAndroidWindow::surfacemutex;
+std::condition_variable gAndroidWindow::surfacecondition;
+bool gAndroidWindow::surfacelost = false;
 gAndroidWindow* window = nullptr;
 
 gAndroidWindow::gAndroidWindow() {
@@ -144,16 +147,30 @@ void gAndroidWindow::update() {
     if(!isrendering) {
         return;
     }
+	std::unique_lock<std::mutex> lock(surfacemutex);
+	if(surfacelost) {
+		// The app is in the background. Its context stays, with the textures and all else in it.
+		surfacecondition.wait(lock, [] { return !surfacelost; });
+		lock.unlock();
+		if(!usevulkan && !recreateSurfaceIfNeeded()) close();
+		return;
+	}
+	lock.unlock();
 	if(usevulkan) return;
 	if(!eglSwapBuffers(display, surface)) {
         EGLint err = eglGetError();
-        if(err == EGL_BAD_SURFACE) {
-            isrendering = false;
-			close();
-            return;
-        }
+		// Android takes a surface away a little before setSurfaceLost() or resize() tell.
+		if(err == EGL_BAD_SURFACE || err == EGL_BAD_NATIVE_WINDOW) return;
 		gLogi("gAndroidWindow") << "eglSwapBuffers() returned error " << err;
 	}
+}
+
+void gAndroidWindow::setSurfaceLost(bool isLost) {
+	{
+		std::lock_guard<std::mutex> lock(surfacemutex);
+		surfacelost = isLost;
+	}
+	surfacecondition.notify_all();
 }
 
 void gAndroidWindow::close() {
@@ -311,10 +328,13 @@ JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_setSurface(JNIEnv 
 		// when Android hands back the same window: surfaceChanged arrives on every
 		// rotation and each call would otherwise leak a reference.
 		ANativeWindow* newwindow = ANativeWindow_fromSurface(env, surface);
+		// Android may have taken it away again already.
+		if(newwindow == nullptr) return;
 		if(gAndroidWindow::nativewindow != nullptr) {
 			ANativeWindow_release(gAndroidWindow::nativewindow);
 		}
 		gAndroidWindow::nativewindow = newwindow;
+		gAndroidWindow::setSurfaceLost(false);
 	} else {
 		if(window) {
 			window->close();
@@ -326,6 +346,10 @@ JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_setSurface(JNIEnv 
 			gAndroidWindow::nativewindow = nullptr;
 		}
 	}
+}
+
+JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onSurfaceDestroyed(JNIEnv *env, jclass clazz) {
+	gAndroidWindow::setSurfaceLost(true);
 }
 
 JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onResize(JNIEnv *env, jclass clazz, jint width, jint height) {

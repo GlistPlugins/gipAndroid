@@ -23,7 +23,7 @@ public abstract class BaseGlistAppActivity extends AppCompatActivity implements 
     private SurfaceView view;
     private final ScheduledExecutorService mainExecutor = Executors.newSingleThreadScheduledExecutor();
     private final BlockingDeque<Runnable> executeQueue = new LinkedBlockingDeque<>(30);
-    private boolean surfaceSet = false;
+    private volatile boolean surfaceSet = false;
     private ScheduledFuture<?> task;
 
     @Override
@@ -33,19 +33,25 @@ public abstract class BaseGlistAppActivity extends AppCompatActivity implements 
         view = GlistNative.init(this, LIBRARY_NAME);
 
         executeQueue.offerLast(GlistNative::onCreate);
+        ClassLoader loader = GlistNative.class.getClassLoader();
+        executeQueue.offerLast(() -> GlistNative.onStart(loader));
         initExecutors();
     }
 
     private void initExecutors() {
         task = mainExecutor.scheduleAtFixedRate(() -> {
-            if (!surfaceSet) {
-                return;
+            // The engine starts with the first surface, and goes on without one.
+            if (surfaceSet) {
+                runQueue();
             }
-            for (Runnable runnable : executeQueue) {
-                runnable.run();
-            }
-            executeQueue.clear();
         }, 0, 1000 / 30, TimeUnit.MILLISECONDS);
+    }
+
+    private void runQueue() {
+        Runnable runnable;
+        while ((runnable = executeQueue.pollFirst()) != null) {
+            runnable.run();
+        }
     }
 
     private void shutdownExecutors() {
@@ -53,8 +59,13 @@ public abstract class BaseGlistAppActivity extends AppCompatActivity implements 
             task.cancel(false);
         }
         mainExecutor.shutdown();
-        for (Runnable runnable : executeQueue) {
-            runnable.run();
+        try {
+            mainExecutor.awaitTermination(1, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (surfaceSet) {
+            runQueue();
         }
         executeQueue.clear();
     }
@@ -62,22 +73,9 @@ public abstract class BaseGlistAppActivity extends AppCompatActivity implements 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        executeQueue.offerLast(GlistNative::onStop);
         executeQueue.offerLast(GlistNative::onDestroy);
         shutdownExecutors();
-    }
-
-    @Override
-    protected void onStart() {
-        super.onStart();
-        ClassLoader loader = GlistNative.class.getClassLoader();
-        executeQueue.offerLast(() -> GlistNative.onStart(loader));
-    }
-
-    @Override
-    protected void onStop() {
-        super.onStop();
-        executeQueue.offerLast(GlistNative::onStop);
-        surfaceSet = false;
     }
 
     @Override
@@ -100,13 +98,19 @@ public abstract class BaseGlistAppActivity extends AppCompatActivity implements 
 
     @Override
     public void surfaceChanged(@NonNull SurfaceHolder holder, int i, int i1, int i2) {
-        surfaceSet = true;
-        executeQueue.offerFirst(() -> GlistNative.setSurface(holder.getSurface()));
+        if (surfaceSet) {
+            executeQueue.offerLast(() -> GlistNative.setSurface(holder.getSurface()));
+        } else {
+            // The engine needs the first one to start.
+            executeQueue.offerFirst(() -> GlistNative.setSurface(holder.getSurface()));
+            surfaceSet = true;
+        }
         executeQueue.offerLast(() -> GlistNative.onResize(i1, i2));
     }
 
     @Override
     public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+        executeQueue.offerLast(GlistNative::onSurfaceDestroyed);
     }
 
     @Override

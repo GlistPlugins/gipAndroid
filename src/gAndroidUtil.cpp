@@ -9,8 +9,11 @@
 #include "gAndroidUtil.h"
 #include "gAppManager.h"
 #include "gUtils.h"
+#include "gAndroidWindow.h"
 
 
+#include <atomic>
+#include <chrono>
 #include <thread>
 
 #ifdef __arm__
@@ -976,6 +979,7 @@ JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onDestroy(JNIEnv* 
 }
 
 std::unique_ptr<std::thread> thread;
+std::atomic<bool> isthreadrunning = false;
 JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onStart(JNIEnv* env, jclass clazz, jobject classloader) {
 	gLogi("GlistNative") << "onStart";
 	if (thread) {
@@ -983,20 +987,24 @@ JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onStart(JNIEnv* en
 	}
 
 	jobject globalclassloader = env->NewGlobalRef(classloader);
+	isthreadrunning = true;
 	thread = std::make_unique<std::thread>([globalclassloader]() {
 		gAndroidUtil::attachMainThread(globalclassloader);
 		appmanager->initialize();
 		appmanager->setup();
 		appmanager->loop();
 		gAndroidUtil::getJavaVM()->DetachCurrentThread();
+		isthreadrunning = false;
 	});
-	thread->detach();
 }
 
 JNIEXPORT void JNICALL Java_dev_glist_android_lib_GlistNative_onStop(JNIEnv* env, jclass clazz) {
 	//gLogi("GlistNative") << "onStop";
-	if (appmanager) {
+	// Asked again and again, since loop() forgets it when the app was still in its setup.
+	while (appmanager && isthreadrunning) {
 		appmanager->stop();
+		gAndroidWindow::setSurfaceLost(false);
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	if (thread) {
 		thread->join();// wait for shutdown
