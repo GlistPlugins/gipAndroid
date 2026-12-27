@@ -27,6 +27,8 @@
 #include <EGL/eglext.h> // requires ndk r5 or newer
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 class gAndroidWindow : public gBaseWindow {
@@ -80,6 +82,12 @@ public:
 	void setWindowSizeLimits(int minWidth, int minHeight, int maxWidth, int maxHeight) override;
 
 	void resize(int surfaceWidth, int surfaceHeight);
+
+	/**
+	 * Tells whether there is a surface to draw on. There is none while the app is in the
+	 * background: update() then waits until there is one again, and the app with it.
+	 */
+	static void setSurfaceLost(bool isLost);
 public:
 	static ANativeWindow* nativewindow;
 	bool isclosed;
@@ -91,6 +99,9 @@ private:
 	EGLContext context{};
 	EGLConfig config{};
 	ANativeWindow* surfacewindow = nullptr;
+	static std::mutex surfacemutex;
+	static std::condition_variable surfacecondition;
+	static bool surfacelost;
 
 	bool recreateSurfaceIfNeeded();
 	void adoptNativeWindow();
