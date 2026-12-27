@@ -11,7 +11,6 @@
 #include "gBaseWindow.h"
 #include "gCamera.h"
 #include "gAppManager.h"
-#include "gApp.h"
 #include "gAndroidUtil.h"
 
 #include <jni.h>
